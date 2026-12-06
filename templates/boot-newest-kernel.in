@@ -21,6 +21,13 @@ for entry in $(dpkg-query -W -f '${Package}=${Version}\n' 'linux-image-*@LOCALVE
 	pkg=${entry%%=*}
 	version=${entry#*=}
 	release=${pkg#linux-image-}
+	# Experimental variants (VARIANT=..., release ...-exp-<variant>) are
+	# booted on purpose with grub-reboot, never by default. Their package
+	# version can sort above production's (7.2.15-89~exp.x > 7.2.15-87), so
+	# skip them here rather than relying on the package glob above.
+	case $release in
+	*-exp-*) continue ;;
+	esac
 	# A kernel being removed is still known to dpkg; one being installed is
 	# not configured yet. Its image in /boot is what counts.
 	[ -e "/boot/vmlinuz-${release}" ] || continue
