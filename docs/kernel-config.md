@@ -30,7 +30,7 @@ The following settings are load-bearing across every flavor. Changing one has cr
 | `CONFIG_HZ` | `1000` | UI/game responsiveness; negligible server impact on modern hardware |
 | `CONFIG_SCHED_BORE` | `y` | BORE scheduler enabled by the vendored base lane; default `y` |
 | `CONFIG_SCHED_EXT` | `m` | sched-ext available as a module; not default, escape hatch |
-| amd64 microarch baseline | `x86-64-v2` | Inclusivity for HTPC/NAS on ~2009+ hardware |
+| amd64 code generation | generic x86-64 (`-march=x86-64 -mtune=generic`) | Mainline default, runs on every 64-bit x86 CPU; no microarchitecture patch is carried |
 | arm64 baseline | generic Debian arm64 | Broadest viable arm64 support; board-specific boot enablement is outside this config |
 | `CONFIG_MODULE_SIG` | `y` | Modules carry signatures; packaged modules are signed at build time and DKMS modules on-host via `smooth-secureboot`. See [`signing.md`](signing.md). |
 | `CONFIG_MODULE_SIG_FORCE` | **not set** (target: `y`) | **Aspirational, not current state — see the note below before "fixing" this.** |
