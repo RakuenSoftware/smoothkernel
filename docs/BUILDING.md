@@ -222,9 +222,11 @@ A variant build:
   `$OUT_DIR/experimental/<variant>/`, never to the production output;
 - emits only `linux-image` and `linux-headers`: no `linux-libc-dev` (one
   package name shared by every kernel, which an experiment must not replace)
-  and no metapackages, so apt never follows it and `boot-newest` never
-  selects it. Install the two `.deb` files directly and choose the kernel in
-  GRUB (`grub-reboot` for a one-off boot);
+  and no metapackages, so apt never follows it. `boot-newest` skips any
+  `-exp-` release, so installing a variant never changes the default boot,
+  even when its build number is higher than production's. Install the two
+  `.deb` files directly and choose the kernel in GRUB (`grub-reboot` for a
+  one-off boot);
 - can be checked against the packaged OpenZFS DKMS source with
   `make check-zfs-dkms VARIANT=<variant>` after `make zfs`;
 - writes `<release>.manifest` and `<release>.config` beside the packages:
