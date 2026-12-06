@@ -49,8 +49,8 @@ make ENV_FILE=/path/to/my-build.env kernel DEB_ARCH=amd64
 
 | Variable | Required | Default | Meaning |
 |---|---:|---|---|
-| `KERNEL_VERSION` | yes | none | Kernel.org stable version to build, for example `7.0.11`. |
-| `LOCALVERSION` | yes | none | Kernel release suffix. The checked-in examples use `-smoothkernel`, producing package names such as `linux-image-7.0.11-smoothkernel`. |
+| `KERNEL_VERSION` | yes | none | Kernel.org version to build, for example `7.2.15`. Release candidates (`7.4-rc5`) build only as an experimental `VARIANT`. |
+| `LOCALVERSION` | yes | none | Kernel release suffix. The checked-in examples use `-smoothkernel`, producing package names such as `linux-image-7.2.15-87-smoothkernel`. |
 | `ZFS_VERSION` | yes for `make zfs` | none | OpenZFS release version, for example `2.4.2`. |
 | `DEB_ARCH` | no | `amd64` | Debian architecture to build: `amd64` or `arm64`. |
 | `CONFIG_SOURCE` | no | `configs/smooth-$(DEB_ARCH).config` in the example | Seed `.config`. |
@@ -74,15 +74,20 @@ make kernel DEB_ARCH=arm64
 The recipe:
 
 1. Downloads `linux-$KERNEL_VERSION.tar.xz` from kernel.org.
-2. Downloads kernel.org `sha256sums.asc`.
-3. Checks the tarball hash against that file.
+2. Downloads kernel.org `sha256sums.asc` (or uses `KERNEL_SOURCE_SHA256` when set).
+3. Checks the tarball hash against that file's exact entry.
 4. Extracts a clean source tree under `build/kernel-$KERNEL_VERSION-$DEB_ARCH/`.
-5. Applies the three ordered patch lanes.
+5. Applies the three ordered patch lanes (a missing lane directory is reported).
 6. Seeds `.config` from `CONFIG_SOURCE`.
 7. Runs `make olddefconfig`.
 8. Applies the SmoothKernel profile.
-9. Runs `make bindeb-pkg`.
-10. Copies matching `.deb` files to `OUT_DIR`.
+9. Asserts the resolved config: BORE, `HZ`, preemption model, compiler and LTO
+   must be what the profile asked for, and the SmoothRouter netfilter set must
+   be present. `olddefconfig` drops symbols silently, so a build whose BORE lane
+   did not apply fails here instead of shipping without BORE.
+10. Takes the kernel release from the tree (`make kernelrelease`).
+11. Runs `make bindeb-pkg`.
+12. Copies matching `.deb` files to `OUT_DIR` and builds the metapackages.
 
 Current hash checking verifies the downloaded tarball against kernel.org's
 checksum file. If you need full provenance verification, add GPG verification of
@@ -94,21 +99,23 @@ checksum file. If you need full provenance verification, add GPG verification of
 string. With:
 
 ```sh
-KERNEL_VERSION=7.0.11
+KERNEL_VERSION=7.2.15
 LOCALVERSION=-smoothkernel
+BUILD_NUMBER=87        # default: commit count of HEAD (recipes/build-number.sh)
 ```
 
 expect names in this shape:
 
 ```text
-linux-image-7.0.11-smoothkernel_*.deb
-linux-headers-7.0.11-smoothkernel_*.deb
-linux-libc-dev_*.deb
+linux-image-7.2.15-87-smoothkernel_7.2.15-87_amd64.deb
+linux-headers-7.2.15-87-smoothkernel_7.2.15-87_amd64.deb
+linux-libc-dev_7.2.15-87_amd64.deb
+linux-image-smoothkernel_7.2.15-87_amd64.deb      (metapackage)
+linux-headers-smoothkernel_7.2.15-87_amd64.deb    (metapackage)
 ```
 
-The Smooth* apt layer may add stable meta-package names such as
-`linux-image-smoothkernel` that depend on the current versioned package. This
-repository builds the versioned packages.
+The metapackages depend on exactly this build's versioned packages, so a system
+that installs them follows each new build through ordinary apt upgrades.
 
 ## Refreshing Config
 
@@ -177,6 +184,63 @@ make clean
 ```
 
 This removes `build/` and `OUT_DIR`. It does not remove `build.env`.
+
+## Experimental variants
+
+Performance work (scheduler, timer, preemption and compiler A/B tests) needs
+kernels that differ from production in exactly one setting and can never be
+mistaken for it. Set `VARIANT` to build one:
+
+```sh
+make kernel VARIANT=bore-off KERNEL_BORE=0
+make kernel VARIANT=hz250    KERNEL_HZ=250
+make kernel VARIANT=clang    KERNEL_CC=clang
+make kernel VARIANT=thinlto  KERNEL_CC=clang KERNEL_LTO=thin
+make kernel VARIANT=p2pdma   KERNEL_CONFIG_FRAGMENT=$PWD/p2pdma.config
+make kernel VARIANT=upstream KERNEL_PATCHES=none KERNEL_BORE=0
+make kernel VARIANT=rc5 KERNEL_VERSION=7.4-rc5 KERNEL_SOURCE_SHA256=<sha256>
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VARIANT` | empty (production) | Lowercase name; enables everything below |
+| `KERNEL_BORE` | `1` | `0` builds the same tree with `SCHED_BORE` off |
+| `KERNEL_HZ` | `1000` | `100`, `250`, `300`, `500` or `1000` |
+| `KERNEL_PREEMPT` | `full` | Boot default: `none`, `voluntary`, `full` or `lazy`. `PREEMPT_DYNAMIC` stays on, so `preempt=` can also switch it without a rebuild |
+| `KERNEL_CC` | `gcc` | `clang` adds `LLVM=1` to every make invocation |
+| `KERNEL_LTO` | `none` | `thin` or `full`; needs `KERNEL_CC=clang` |
+| `KERNEL_PATCHES` | `lanes` | `none` builds pristine upstream source |
+| `KERNEL_CONFIG_FRAGMENT` | none | `CONFIG_` lines applied after the profile; each must survive `olddefconfig` |
+| `KERNEL_SOURCE_SHA256` | none | Pins the source tarball; required for `-rc` versions, which come from `git.kernel.org/torvalds/t/` and have no kernel.org checksum entry |
+
+A variant build:
+
+- gets its own kernel release, `7.2.15-87-smoothkernel-exp-bore-off`, and
+  package version, `7.2.15-87~exp.bore.off`, which sorts below the production
+  build of the same number. RCs use `7.4~rc5-…`, below the final `7.4`;
+- builds in `build/kernel-<version>-<arch>-exp-<variant>/` and writes to
+  `$OUT_DIR/experimental/<variant>/`, never to the production output;
+- emits only `linux-image` and `linux-headers`: no `linux-libc-dev` (one
+  package name shared by every kernel, which an experiment must not replace)
+  and no metapackages, so apt never follows it and `boot-newest` never
+  selects it. Install the two `.deb` files directly and choose the kernel in
+  GRUB (`grub-reboot` for a one-off boot);
+- can be checked against the packaged OpenZFS DKMS source with
+  `make check-zfs-dkms VARIANT=<variant>` after `make zfs`;
+- writes `<release>.manifest` and `<release>.config` beside the packages:
+  source hash, SmoothKernel commit and dirty state, knobs, fragment hash,
+  resolved config hash, compiler version and every applied patch's hash.
+  Compare manifests to confirm two builds differ only in the intended setting.
+
+Without `VARIANT`, any non-default knob or an `-rc` version is refused, and
+`MODE=update-config` refuses a `VARIANT`, so the canonical configs and the
+production kernel stay exactly the profile. A variant sets its own
+`CONFIG_LOCALVERSION`, so it recompiles from scratch rather than reusing the
+production build's ccache entries.
+
+Release CI never sets `VARIANT`. Experimental packages are local artifacts:
+do not attach them to a GitHub release, because smoothapt ingests every
+release `release.yml` publishes into the shared `common` suite.
 
 ## Local vs Promotable Artifacts
 

@@ -57,6 +57,17 @@ help:
 	@echo "  OUT_DIR           default $(OUT_DIR)"
 	@echo "  BUILD_THREADS     default \$$(nproc)"
 	@echo "  CROSS_COMPILE     optional kernel cross-compiler prefix"
+	@echo ""
+	@echo "Experimental variants (docs/BUILDING.md, \"Experimental variants\"):"
+	@echo "  VARIANT           name; required for every option below"
+	@echo "  KERNEL_BORE       1 (default) or 0"
+	@echo "  KERNEL_HZ         1000 (default), 500, 300, 250, 100"
+	@echo "  KERNEL_PREEMPT    full (default), lazy, voluntary, none"
+	@echo "  KERNEL_CC         gcc (default) or clang"
+	@echo "  KERNEL_LTO        none (default), thin, full (clang only)"
+	@echo "  KERNEL_PATCHES    lanes (default) or none"
+	@echo "  KERNEL_CONFIG_FRAGMENT  CONFIG_ lines applied and asserted"
+	@echo "  KERNEL_SOURCE_SHA256    source pin; required for -rc versions"
 
 show:
 	@echo "ENV_FILE        = $(ENV_FILE)"

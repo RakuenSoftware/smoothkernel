@@ -25,6 +25,29 @@
 #                     to slim the image and speed up packaging
 #   BUILD_NUMBER      default recipes/build-number.sh (commit count of HEAD)
 #
+# Experimental variants (see docs/BUILDING.md, "Experimental variants").
+# Everything below needs VARIANT; without it the build is the production
+# kernel and any non-default value is refused.
+#   VARIANT           short name, e.g. bore-off. Gives the build its own
+#                     kernel release (<ver>-<N>-smoothkernel-exp-<variant>),
+#                     package version (<ver>-<N>~exp.<variant>, sorting below
+#                     production), build directory and output directory
+#                     ($OUT_DIR/experimental/<variant>). No linux-libc-dev and
+#                     no metapackages are emitted, so nothing pulls it in
+#                     through apt and boot-newest never selects it.
+#   KERNEL_BORE       1 (default) or 0
+#   KERNEL_HZ         1000 (default), 500, 300, 250 or 100
+#   KERNEL_PREEMPT    full (default), lazy, voluntary or none: the boot-time
+#                     default; PREEMPT_DYNAMIC stays on in every variant
+#   KERNEL_CC         gcc (default) or clang (LLVM=1)
+#   KERNEL_LTO        none (default), thin or full; thin/full need clang
+#   KERNEL_PATCHES    lanes (default) or none: build pristine upstream source
+#   KERNEL_CONFIG_FRAGMENT  file of CONFIG_ lines applied after the profile;
+#                     every line is asserted in the resolved config
+#   KERNEL_SOURCE_SHA256    required for -rc versions (e.g. 7.4-rc5), which
+#                     are fetched from git.kernel.org/torvalds/t/ and have
+#                     no kernel.org sha256sums.asc entry; RCs need VARIANT
+#
 # Each build is its own kernel, as Debian does it: the build number goes into
 # the kernel release (7.2.10-<N>-smoothkernel) and the package version
 # (7.2.10-<N>), so a new build installs alongside the running kernel instead
@@ -86,6 +109,67 @@ KERNEL_DEFCONFIG="${KERNEL_DEFCONFIG:-defconfig}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG_SOURCE="${CONFIG_SOURCE:-$ROOT/configs/smooth-$DEB_ARCH.config}"
 
+VARIANT="${VARIANT:-}"
+KERNEL_BORE="${KERNEL_BORE:-1}"
+KERNEL_HZ="${KERNEL_HZ:-1000}"
+KERNEL_PREEMPT="${KERNEL_PREEMPT:-full}"
+KERNEL_CC="${KERNEL_CC:-gcc}"
+KERNEL_LTO="${KERNEL_LTO:-none}"
+KERNEL_PATCHES="${KERNEL_PATCHES:-lanes}"
+KERNEL_CONFIG_FRAGMENT="${KERNEL_CONFIG_FRAGMENT:-}"
+KERNEL_SOURCE_SHA256="${KERNEL_SOURCE_SHA256:-}"
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+case "$KERNEL_BORE" in 0|1) ;; *) die "KERNEL_BORE must be 0 or 1, got '$KERNEL_BORE'" ;; esac
+case "$KERNEL_HZ" in 100|250|300|500|1000) ;; *) die "KERNEL_HZ must be 100, 250, 300, 500 or 1000, got '$KERNEL_HZ'" ;; esac
+case "$KERNEL_PREEMPT" in none|voluntary|full|lazy) ;; *) die "KERNEL_PREEMPT must be none, voluntary, full or lazy, got '$KERNEL_PREEMPT'" ;; esac
+case "$KERNEL_CC" in gcc|clang) ;; *) die "KERNEL_CC must be gcc or clang, got '$KERNEL_CC'" ;; esac
+case "$KERNEL_LTO" in none|thin|full) ;; *) die "KERNEL_LTO must be none, thin or full, got '$KERNEL_LTO'" ;; esac
+case "$KERNEL_PATCHES" in lanes|none) ;; *) die "KERNEL_PATCHES must be lanes or none, got '$KERNEL_PATCHES'" ;; esac
+if [[ "$KERNEL_LTO" != none && "$KERNEL_CC" != clang ]]; then
+    die "KERNEL_LTO=$KERNEL_LTO needs KERNEL_CC=clang"
+fi
+
+IS_RC=0
+if [[ "$KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+-rc[0-9]+$ ]]; then
+    IS_RC=1
+elif [[ ! "$KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    die "KERNEL_VERSION must be x.y, x.y.z or x.y-rcN, got '$KERNEL_VERSION'"
+fi
+
+if [[ -n "$VARIANT" ]]; then
+    [[ "$VARIANT" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] \
+        || die "VARIANT must be lowercase letters, digits and single hyphens, got '$VARIANT'"
+    [[ "$MODE" != "update-config" ]] \
+        || die "VARIANT builds must not refresh the canonical configs (MODE=update-config)"
+    if [[ -n "$KERNEL_CONFIG_FRAGMENT" && ! -r "$KERNEL_CONFIG_FRAGMENT" ]]; then
+        die "cannot read KERNEL_CONFIG_FRAGMENT: $KERNEL_CONFIG_FRAGMENT"
+    fi
+    # Its own release and output: an experiment can never be mistaken for, or
+    # uploaded as, the production kernel.
+    LOCALVERSION="${LOCALVERSION}-exp-${VARIANT}"
+    OUT_DIR="$OUT_DIR/experimental/$VARIANT"
+else
+    # The production kernel is exactly the profile. Refuse experiment knobs
+    # rather than build a "production" kernel that is not.
+    nondefault=()
+    [[ "$KERNEL_BORE" == 1 ]]        || nondefault+=("KERNEL_BORE=$KERNEL_BORE")
+    [[ "$KERNEL_HZ" == 1000 ]]       || nondefault+=("KERNEL_HZ=$KERNEL_HZ")
+    [[ "$KERNEL_PREEMPT" == full ]]  || nondefault+=("KERNEL_PREEMPT=$KERNEL_PREEMPT")
+    [[ "$KERNEL_CC" == gcc ]]        || nondefault+=("KERNEL_CC=$KERNEL_CC")
+    [[ "$KERNEL_LTO" == none ]]      || nondefault+=("KERNEL_LTO=$KERNEL_LTO")
+    [[ "$KERNEL_PATCHES" == lanes ]] || nondefault+=("KERNEL_PATCHES=$KERNEL_PATCHES")
+    [[ -z "$KERNEL_CONFIG_FRAGMENT" ]] || nondefault+=("KERNEL_CONFIG_FRAGMENT")
+    if [[ ${#nondefault[@]} -gt 0 ]]; then
+        die "${nondefault[*]} only apply to experimental builds; set VARIANT"
+    fi
+    [[ "$IS_RC" == 0 ]] || die "release candidate $KERNEL_VERSION builds only as an experimental VARIANT"
+fi
+if [[ "$IS_RC" == 1 && -z "$KERNEL_SOURCE_SHA256" ]]; then
+    die "$KERNEL_VERSION has no kernel.org checksum file; pin KERNEL_SOURCE_SHA256"
+fi
+
 case "$DEB_ARCH" in
     amd64)
         KERNEL_ARCH="${KERNEL_ARCH:-x86}"
@@ -109,10 +193,22 @@ case "$DEB_ARCH" in
         ;;
 esac
 
-BUILD_DIR="$ROOT/build/kernel-$KERNEL_VERSION-$DEB_ARCH"
-TARBALL="linux-$KERNEL_VERSION.tar.xz"
-SHA_FILE="sha256sums.asc"
+BUILD_DIR="$ROOT/build/kernel-$KERNEL_VERSION-$DEB_ARCH${VARIANT:+-exp-$VARIANT}"
 KERNEL_MAJOR="${KERNEL_VERSION%%.*}"
+SRC_DIR="linux-$KERNEL_VERSION"
+if [[ "$IS_RC" == 1 ]]; then
+    # Mainline RCs are published as git.kernel.org snapshot tarballs only.
+    TARBALL="linux-$KERNEL_VERSION.tar.gz"
+    SOURCE_URL="https://git.kernel.org/torvalds/t/$TARBALL"
+    SHA_FILE=""
+    # Debian orders 7.4~rc5 below 7.4, so the final release is an upgrade.
+    UPSTREAM_DEB_VERSION="${KERNEL_VERSION/-rc/~rc}"
+else
+    TARBALL="linux-$KERNEL_VERSION.tar.xz"
+    SOURCE_URL="https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_MAJOR}.x/$TARBALL"
+    SHA_FILE="sha256sums.asc"
+    UPSTREAM_DEB_VERSION="$KERNEL_VERSION"
+fi
 PATCH_ROOT="$ROOT/patches"
 VERSIONED_CONFIG_DIR="$ROOT/configs/$KERNEL_VERSION"
 VERSIONED_CONFIG="$VERSIONED_CONFIG_DIR/smooth-$DEB_ARCH.config"
@@ -122,15 +218,32 @@ VERSIONED_CONFIG="$VERSIONED_CONFIG_DIR/smooth-$DEB_ARCH.config"
 # ahead of CONFIG_LOCALVERSION (scripts/setlocalversion). Kept out of the
 # config, it stays out of autoconf.h, which every file includes, so a new
 # build number does not change what is compiled and ccache can reuse it.
+#
+# KERNEL_RELEASE here is the expected value; after configuration it is replaced
+# by what the tree itself reports (make kernelrelease), which differs for x.y
+# and x.y-rcN versions (7.4 -> 7.4.0, 7.4-rc5 -> 7.4.0-rc5).
 if [[ "$MODE" != "update-config" ]]; then
     BUILD_NUMBER="$("$ROOT/recipes/build-number.sh")"
     KERNEL_RELEASE="${KERNEL_VERSION}-${BUILD_NUMBER}${LOCALVERSION}"   # e.g. 7.2.10-68-smoothkernel
-    PKG_VERSION="${KERNEL_VERSION}-${BUILD_NUMBER}"                     # e.g. 7.2.10-68
+    PKG_VERSION="${UPSTREAM_DEB_VERSION}-${BUILD_NUMBER}"               # e.g. 7.2.10-68
+    if [[ -n "$VARIANT" ]]; then
+        # ~ sorts below the production build of the same number. Debian
+        # revisions allow no hyphen, so the variant's hyphens become dots.
+        PKG_VERSION="${PKG_VERSION}~exp.${VARIANT//-/.}"                # e.g. 7.2.10-68~exp.bore.off
+    fi
 fi
 
+# Make arguments shared by every invocation (olddefconfig, kernelrelease and
+# the package build), so the compiler that resolves the config is the one
+# that builds it. The package build runs with MAKEFLAGS unset, so a compiler
+# passed only through MAKEFLAGS would configure for one compiler and build
+# with another; it belongs here instead.
 kernel_make_args=(ARCH="$KERNEL_ARCH" KBUILD_DEBARCH="$DEB_ARCH")
 if [[ -n "$CROSS_COMPILE" ]]; then
     kernel_make_args+=(CROSS_COMPILE="$CROSS_COMPILE")
+fi
+if [[ "$KERNEL_CC" == clang ]]; then
+    kernel_make_args+=(LLVM=1)
 fi
 
 kernel_make() {
@@ -141,7 +254,13 @@ apply_patch_stack() {
     local patch_dir="$1"
     local patch found=0
 
-    [[ -d "$patch_dir" ]] || return 0
+    if [[ ! -d "$patch_dir" ]]; then
+        # Not fatal (a lane may be empty for a version), but never silent: a
+        # misnamed lane builds a kernel without its patches. The resolved
+        # config check after the profile fails if that dropped BORE.
+        echo "==> WARNING: patch lane $patch_dir does not exist; skipping it"
+        return 0
+    fi
 
     while IFS= read -r patch; do
         [[ -n "$patch" ]] || continue
@@ -450,16 +569,33 @@ apply_smoothkernel_profile() {
                    --disable MODULE_SIG_SHA3_384 \
                    --disable MODULE_SIG_SHA3_512
 
+    # Production: full preemption (dynamic), HZ=1000, BORE. A VARIANT may
+    # change each one independently (checked again in check_resolved_config).
+    local hz preempt_sym
+    for hz in 100 250 300 500 1000; do
+        if [[ "$hz" == "$KERNEL_HZ" ]]; then
+            scripts/config --enable "HZ_$hz"
+        else
+            scripts/config --disable "HZ_$hz"
+        fi
+    done
+    case "$KERNEL_PREEMPT" in
+        none)      preempt_sym=PREEMPT_NONE ;;
+        voluntary) preempt_sym=PREEMPT_VOLUNTARY ;;
+        full)      preempt_sym=PREEMPT ;;
+        lazy)      preempt_sym=PREEMPT_LAZY ;;
+    esac
     scripts/config --disable PREEMPT_NONE \
                    --disable PREEMPT_VOLUNTARY \
-                   --enable PREEMPT \
-                   --enable PREEMPT_DYNAMIC \
-                   --disable HZ_100 \
-                   --disable HZ_250 \
-                   --disable HZ_300 \
-                   --disable HZ_500 \
-                   --enable HZ_1000 \
-                   --enable SCHED_BORE
+                   --disable PREEMPT \
+                   --disable PREEMPT_LAZY \
+                   --enable "$preempt_sym" \
+                   --enable PREEMPT_DYNAMIC
+    if [[ "$KERNEL_BORE" == 1 ]]; then
+        scripts/config --enable SCHED_BORE
+    else
+        scripts/config --disable SCHED_BORE
+    fi
 
     if [[ "$STRIP_DEBUG_INFO" = "1" ]]; then
         echo "==> stripping debug-info bloat"
@@ -678,8 +814,114 @@ apply_smoothkernel_profile() {
         scripts/config --module ACPI_CALL
     fi
 
+    case "$KERNEL_LTO" in
+        none) scripts/config --enable LTO_NONE --disable LTO_CLANG_THIN --disable LTO_CLANG_FULL ;;
+        thin) scripts/config --disable LTO_NONE --enable LTO_CLANG_THIN --disable LTO_CLANG_FULL ;;
+        full) scripts/config --disable LTO_NONE --disable LTO_CLANG_THIN --enable LTO_CLANG_FULL ;;
+    esac
+
+    if [[ -n "$KERNEL_CONFIG_FRAGMENT" ]]; then
+        echo "==> applying config fragment $KERNEL_CONFIG_FRAGMENT"
+        # Appended lines override earlier ones; olddefconfig resolves them and
+        # check_resolved_config proves each one survived.
+        grep -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set$)' \
+            "$KERNEL_CONFIG_FRAGMENT" >> .config || true
+    fi
+
     scripts/config --set-str LOCALVERSION "$LOCALVERSION"
     kernel_make olddefconfig </dev/null >/dev/null
+}
+
+# Assert the requested profile against the resolved .config. olddefconfig
+# silently drops a symbol whose dependencies are unmet or that does not exist,
+# so "scripts/config --enable SCHED_BORE" on a tree whose BORE patch lane was
+# not applied yields a kernel without BORE and no error.
+check_resolved_config() {
+    local failed=0 line sym want
+
+    expect_config() {
+        local sym="$1" want="$2" got
+        got="$(grep -E "^CONFIG_${sym}=" .config | head -1 | cut -d= -f2- || true)"
+        [[ -n "$got" ]] || got=n
+        if [[ "$got" != "$want" ]]; then
+            echo "ERROR: resolved config has CONFIG_${sym}=${got}, expected ${want}" >&2
+            failed=1
+        fi
+    }
+
+    expect_config "HZ" "$KERNEL_HZ"
+    expect_config PREEMPT_DYNAMIC y
+    case "$KERNEL_PREEMPT" in
+        none)      expect_config PREEMPT_NONE y ;;
+        voluntary) expect_config PREEMPT_VOLUNTARY y ;;
+        full)      expect_config PREEMPT y ;;
+        lazy)      expect_config PREEMPT_LAZY y ;;
+    esac
+    if [[ "$KERNEL_BORE" == 1 ]]; then
+        expect_config SCHED_BORE y
+    else
+        expect_config SCHED_BORE n
+    fi
+    if [[ "$KERNEL_CC" == clang ]]; then
+        expect_config CC_IS_CLANG y
+    else
+        expect_config CC_IS_GCC y
+    fi
+    case "$KERNEL_LTO" in
+        none) expect_config LTO_NONE y ;;
+        thin) expect_config LTO_CLANG_THIN y ;;
+        full) expect_config LTO_CLANG_FULL y ;;
+    esac
+
+    if [[ -n "$KERNEL_CONFIG_FRAGMENT" ]]; then
+        while IFS= read -r line; do
+            if [[ "$line" =~ ^CONFIG_([A-Za-z0-9_]+)=(.*)$ ]]; then
+                sym="${BASH_REMATCH[1]}"; want="${BASH_REMATCH[2]}"
+            elif [[ "$line" =~ ^#\ CONFIG_([A-Za-z0-9_]+)\ is\ not\ set$ ]]; then
+                sym="${BASH_REMATCH[1]}"; want=n
+            else
+                continue
+            fi
+            expect_config "$sym" "$want"
+        done < "$KERNEL_CONFIG_FRAGMENT"
+    fi
+
+    [[ "$failed" == 0 ]] || die "resolved config does not match the requested profile"
+    echo "==> resolved config matches the requested profile"
+}
+
+# Record what an experimental build was made from, next to its packages:
+# results are only comparable between builds whose manifests differ in the
+# one intended variable.
+write_variant_manifest() {
+    local manifest="$OUT_DIR/${KERNEL_RELEASE}.manifest"
+    local lane f
+    {
+        echo "variant: $VARIANT"
+        echo "kernel_release: $KERNEL_RELEASE"
+        echo "package_version: $PKG_VERSION"
+        echo "smoothkernel_commit: $(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+        echo "smoothkernel_dirty: $(git -C "$ROOT" status --porcelain 2>/dev/null | grep -q . && echo yes || echo no)"
+        echo "source: $SOURCE_URL"
+        echo "source_sha256: $(sha256sum "$BUILD_DIR/$TARBALL" | cut -d' ' -f1)"
+        echo "knobs: KERNEL_BORE=$KERNEL_BORE KERNEL_HZ=$KERNEL_HZ KERNEL_PREEMPT=$KERNEL_PREEMPT KERNEL_CC=$KERNEL_CC KERNEL_LTO=$KERNEL_LTO KERNEL_PATCHES=$KERNEL_PATCHES"
+        if [[ -n "$KERNEL_CONFIG_FRAGMENT" ]]; then
+            echo "config_fragment_sha256: $(sha256sum "$KERNEL_CONFIG_FRAGMENT" | cut -d' ' -f1)"
+        fi
+        echo "resolved_config_sha256: $(sha256sum .config | cut -d' ' -f1)"
+        echo "compiler: $(grep -E '^CONFIG_CC_VERSION_TEXT=' .config | cut -d= -f2- | tr -d '"')"
+        echo "patches:"
+        if [[ "$KERNEL_PATCHES" == lanes ]]; then
+            for lane in "$CACHYOS_PATCHSET" "$NOBARA_PATCHSET" "$POST_NOBARA_PATCHSET"; do
+                [[ -d "$PATCH_ROOT/$lane" ]] || continue
+                while IFS= read -r f; do
+                    echo "  $lane/$(basename "$f") $(sha256sum "$f" | cut -d' ' -f1)"
+                done < <(find "$PATCH_ROOT/$lane" -maxdepth 1 -type f -name '*.patch' | sort)
+            done
+        fi
+    } > "$manifest"
+    cp .config "$OUT_DIR/${KERNEL_RELEASE}.config"
+    echo "    wrote $(basename "$manifest") and $(basename "$OUT_DIR/${KERNEL_RELEASE}.config")"
 }
 
 mkdir -p "$BUILD_DIR" "$OUT_DIR"
@@ -687,24 +929,38 @@ cd "$BUILD_DIR"
 
 if [[ ! -f "$TARBALL" ]]; then
     echo "==> downloading $TARBALL"
-    curl -fsSL -O "https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_MAJOR}.x/$TARBALL"
-fi
-if [[ ! -f "$SHA_FILE" ]]; then
-    curl -fsSL -O "https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_MAJOR}.x/$SHA_FILE"
+    curl -fsSL -o "$TARBALL" "$SOURCE_URL"
 fi
 echo "==> verifying sha256"
-grep "$TARBALL" "$SHA_FILE" | sha256sum -c -
+if [[ -n "$KERNEL_SOURCE_SHA256" ]]; then
+    # An explicit pin wins over the kernel.org file (and is the only check an
+    # RC snapshot has).
+    printf '%s  %s\n' "$KERNEL_SOURCE_SHA256" "$TARBALL" | sha256sum -c -
+else
+    if [[ ! -f "$SHA_FILE" ]]; then
+        curl -fsSL -O "https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_MAJOR}.x/$SHA_FILE"
+    fi
+    # Exact filename match: "linux-7.4.tar.xz" must not also match
+    # "linux-7.4.1.tar.xz" or a .sign line.
+    awk -v f="$TARBALL" '$2 == f' "$SHA_FILE" | grep -q . \
+        || die "$TARBALL is not listed in $SHA_FILE"
+    awk -v f="$TARBALL" '$2 == f' "$SHA_FILE" | sha256sum -c -
+fi
 
-SRC_DIR="linux-$KERNEL_VERSION"
 rm -rf "$SRC_DIR"
 echo "==> extracting"
 tar xf "$TARBALL"
+[[ -d "$SRC_DIR" ]] || die "$TARBALL did not extract to $SRC_DIR"
 
 cd "$SRC_DIR"
 
-apply_patch_stack "$PATCH_ROOT/$CACHYOS_PATCHSET"
-apply_patch_stack "$PATCH_ROOT/$NOBARA_PATCHSET"
-apply_patch_stack "$PATCH_ROOT/$POST_NOBARA_PATCHSET"
+if [[ "$KERNEL_PATCHES" == lanes ]]; then
+    apply_patch_stack "$PATCH_ROOT/$CACHYOS_PATCHSET"
+    apply_patch_stack "$PATCH_ROOT/$NOBARA_PATCHSET"
+    apply_patch_stack "$PATCH_ROOT/$POST_NOBARA_PATCHSET"
+else
+    echo "==> KERNEL_PATCHES=none: building pristine upstream source"
+fi
 
 echo "==> build arch: DEB_ARCH=$DEB_ARCH ARCH=$KERNEL_ARCH"
 if [[ -n "$CROSS_COMPILE" ]]; then
@@ -729,6 +985,7 @@ apply_smoothkernel_profile
 # Assert the resolved config, not just the seed: olddefconfig drops any
 # symbol whose dependencies are unmet, and that is how a kernel without NAT
 # shipped for arm64.
+check_resolved_config
 "$ROOT/scripts/check-router-config.sh" .config
 
 if [[ "$MODE" == "update-config" ]]; then
@@ -744,6 +1001,19 @@ fi
 # The build number, ahead of CONFIG_LOCALVERSION (see KERNEL_RELEASE above).
 # The .deb names checked below confirm the resulting release.
 printf '%s\n' "-${BUILD_NUMBER}" > localversion-00-build
+
+# The release the tree will actually build. It differs from the constructed
+# value for x.y and x.y-rcN versions, whose Makefile reports x.y.0[-rcN].
+expected_release="$KERNEL_RELEASE"
+# kernelrelease reads CONFIG_LOCALVERSION from include/config/auto.conf, which
+# olddefconfig leaves stale (it still holds the seed's value); syncconfig
+# regenerates it from the final .config, as the package build would.
+env -u LOCALVERSION -u MAKEFLAGS make "${kernel_make_args[@]}" -s syncconfig </dev/null >/dev/null
+KERNEL_RELEASE="$(env -u LOCALVERSION -u MAKEFLAGS make "${kernel_make_args[@]}" -s kernelrelease)"
+[[ -n "$KERNEL_RELEASE" ]] || die "make kernelrelease printed nothing"
+if [[ "$KERNEL_RELEASE" != "$expected_release" ]]; then
+    echo "==> kernel release is $KERNEL_RELEASE (not $expected_release)"
+fi
 
 echo "==> building (-j${BUILD_THREADS})"
 date
@@ -790,6 +1060,18 @@ if [[ ${#moved[@]} -lt 3 ]]; then
     echo "ERROR: expected image + headers + libc-dev .debs for ${KERNEL_RELEASE} (${PKG_VERSION}), got ${#moved[@]}" >&2
     ls -la ../ | grep '\.deb$' >&2
     exit 1
+fi
+
+if [[ -n "$VARIANT" ]]; then
+    # linux-libc-dev is a single unversioned package name shared by every
+    # kernel: publishing an experiment's copy would replace the production
+    # userspace headers. Metapackages would make apt follow the experiment.
+    rm -f "$OUT_DIR/linux-libc-dev_${PKG_VERSION}_${DEB_ARCH}.deb"
+    write_variant_manifest
+    echo "==> done. Built experimental ${KERNEL_RELEASE} (${PKG_VERSION}) in $OUT_DIR"
+    echo "    image + headers only: no linux-libc-dev, no metapackages. Install with"
+    echo "    apt install ./linux-{image,headers}-${KERNEL_RELEASE}_*.deb and pick it in GRUB."
+    exit 0
 fi
 
 echo "==> building metapackages"

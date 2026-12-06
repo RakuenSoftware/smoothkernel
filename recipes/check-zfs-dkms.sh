@@ -16,7 +16,8 @@ esac
 [[ "$(uname -m)" == "$native_arch" ]] || {
     echo "DKMS validation requires a native $DEB_ARCH builder" >&2; exit 1;
 }
-kernel_src="$ROOT/build/kernel-$KERNEL_VERSION-$DEB_ARCH/linux-$KERNEL_VERSION"
+# VARIANT selects an experimental kernel tree (build-kernel.sh, docs/BUILDING.md).
+kernel_src="$ROOT/build/kernel-$KERNEL_VERSION-$DEB_ARCH${VARIANT:+-exp-$VARIANT}/linux-$KERNEL_VERSION"
 [[ -s "$kernel_src/Module.symvers" ]] || {
     echo "Build the full kernel before checking ZFS DKMS" >&2; exit 1;
 }
