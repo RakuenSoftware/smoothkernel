@@ -753,6 +753,9 @@ apply_smoothkernel_profile() {
                        --enable DRM_AMDGPU_USERPTR \
                        --enable HSA_AMD \
                        --enable HSA_AMD_SVM \
+                       --enable PCI_P2PDMA \
+                       --enable DMABUF_MOVE_NOTIFY \
+                       --enable HSA_AMD_P2P \
                        --module DRM_NOUVEAU \
                        --module DRM_I915 \
                        --module DRM_XE \
