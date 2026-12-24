@@ -22,16 +22,20 @@ cdn_url="${CDN_URL:-https://cdn.kernel.org/pub/linux/kernel}"
 env_files=("$root/examples/smooth.env" "$root/examples/smoothnas.env")
 
 current="$(awk -F= '/^KERNEL_VERSION=/ {gsub(/[ \t]/,""); print $2; exit}' "${env_files[0]}")"
-[[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-    echo "ERROR: KERNEL_VERSION in ${env_files[0]} is not x.y.z: '$current'" >&2
+[[ "$current" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || {
+    echo "ERROR: KERNEL_VERSION in ${env_files[0]} is not x.y or x.y.z: '$current'" >&2
     exit 1
 }
-series="${current%.*}"
+if [[ "$current" =~ ^[0-9]+\.[0-9]+$ ]]; then
+    series="$current"
+else
+    series="${current%.*}"
+fi
 
 releases="$(curl -fsSL "$releases_url")"
-latest="$(jq -r --arg s "$series." '
-    [.releases[] | select(.moniker == "stable" or .moniker == "longterm")
-                 | .version | select(startswith($s))] | first // empty' <<<"$releases")"
+latest="$(jq -r --arg s "$series." --arg exact "$series" '
+    [.releases[] | select(.moniker == "mainline" or .moniker == "stable" or .moniker == "longterm")
+                 | .version | select(. == $exact or startswith($s))] | first // empty' <<<"$releases")"
 newest_stable="$(jq -r '[.releases[] | select(.moniker == "stable") | .version] | first // empty' <<<"$releases")"
 
 newest_series="${newest_stable%.*}"

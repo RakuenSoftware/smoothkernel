@@ -1,0 +1,15 @@
+Subject: [PATCH] Linux: include umh.h directly for usermode helper
+
+Backport of OpenZFS commit d24051935fa8 (PR #19507) to zfs-2.4.5.
+
+diff --git a/module/os/linux/zfs/zfs_ctldir.c b/module/os/linux/zfs/zfs_ctldir.c
+--- a/module/os/linux/zfs/zfs_ctldir.c
++++ b/module/os/linux/zfs/zfs_ctldir.c
+@@ -89,6 +89,7 @@
+ #include <sys/dsl_deleg.h>
+ #include <sys/zpl.h>
+ #include <sys/mntent.h>
++#include <linux/umh.h>
+ #include "zfs_namecheck.h"
+ 
+ /*
